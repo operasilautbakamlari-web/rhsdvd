@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SSE - Web Sederhana (Text & File Encryption)</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,Segoe UI,Roboto,'Helvetica Neue',Arial}
+    body{max-width:900px;margin:28px auto;padding:18px;background:#f7f8fb;color:#111}
+    h1{font-size:20px;margin:0 0 8px}
+    p.lead{margin:0 0 18px;color:#333}
+    .card{background:white;padding:14px;border-radius:10px;box-shadow:0 6px 18px rgba(20,20,40,.06);margin-bottom:14px}
+    label{display:block;font-weight:600;margin:8px 0 6px}
+    input[type=text], input[type=password], textarea, select{width:100%;padding:10px;border-radius:8px;border:1px solid #e2e6ee}
+    textarea{min-height:120px}
+    .row{display:flex;gap:10px}
+    .row > *{flex:1}
+    button{padding:10px 12px;border-radius:8px;border:0;background:#0b5cff;color:white;font-weight:700;cursor:pointer}
+    button.ghost{background:#444;color:white}
+    small{color:#666}
+    .actions{display:flex;gap:8px;margin-top:10px}
+    .note{font-size:13px;color:#444}
+  </style>
+</head>
+<body>
+  <h1>SSE - Web Sederhana</h1>
+  <p class="lead">Enkripsi teks atau file lokal menggunakan <strong>AES‑GCM</strong> dengan kunci diturunkan (PBKDF2). Semua operasi terjadi di browser — tidak ada data yang dikirim ke server.</p>
+
+  <div class="card">
+    <label for="password">Password (kunci)</label>
+    <input id="password" type="password" placeholder="Masukkan password kuat" />
+    <small>Jaga password. Jika lupa, data tidak bisa dibuka.</small>
+  </div>
+
+  <div class="card">
+    <h3>Enkripsi / Dekripsi Teks</h3>
+    <label for="plaintext">Teks</label>
+    <textarea id="plaintext" placeholder="Tulis teks di sini..."></textarea>
+
+    <div class="actions">
+      <button id="encryptText">Encrypt</button>
+      <button id="decryptText" class="ghost">Decrypt</button>
+      <button id="clearText" class="ghost">Clear</button>
+    </div>
+
+    <label for="result">Hasil</label>
+    <textarea id="result" placeholder="Hasil akan tampil di sini..."></textarea>
+  </div>
+
+  <div class="card">
+    <h3>Enkripsi / Dekripsi File</h3>
+    <label for="fileInput">Pilih file</label>
+    <input id="fileInput" type="file" />
+
+    <div class="row" style="margin-top:8px">
+      <button id="encryptFile">Encrypt File</button>
+      <button id="decryptFile" class="ghost">Decrypt File</button>
+    </div>
+
+    <p class="note">File terenkripsi akan didownload otomatis dengan ekstensi <code>.enc</code>. Untuk dekripsi, pilih file <code>.enc</code> yang telah dihasilkan.</p>
+  </div>
+
+  <div class="card">
+    <h3>Catatan Keamanan</h3>
+    <ul>
+      <li>Operasi terjadi secara lokal di browser.</li>
+      <li>Gunakan password yang panjang &amp; unik.</li>
+      <li>Jangan masukkan data sensitif di perangkat yang tidak aman.</li>
+      <li>AES‑GCM dipakai untuk integritas dan kerahasiaan.</li>
+    </ul>
+  </div>
+
+  <script>
+  // Util: convert string <-> ArrayBuffer
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  async function deriveKey(password, salt) {
+    // password: string, salt: Uint8Array
+    const pwKey = await crypto.subtle.importKey('raw', enc.encode(password), {name: 'PBKDF2'}, false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      {name: 'PBKDF2', salt, iterations: 250000, hash: 'SHA-256'},
+      pwKey,
+      {name: 'AES-GCM', length: 256},
+      false,
+      ['encrypt','decrypt']
+    );
+    return key;
+  }
+
+  function randomBytes(len){
+    const b = new Uint8Array(len);
+    crypto.getRandomValues(b);
+    return b;
+  }
+
+  function concatBuffers(...bufs){
+    let total = 0;
+    for(const b of bufs) total += b.byteLength;
+    const out = new Uint8Array(total);
+    let off = 0;
+    for(const b of bufs){ out.set(new Uint8Array(b), off); off += b.byteLength }
+    return out.buffer;
+  }
+
+  // Encode ciphertext format: [salt(16) | iv(12) | cipherBytes]
+  async function encryptBytes(plainBytes, password){
+    const salt = randomBytes(16);
+    const iv = randomBytes(12);
+    const key = await deriveKey(password, salt);
+    const cipher = await crypto.subtle.encrypt({name:'AES-GCM', iv}, key, plainBytes);
+    return concatBuffers(salt.buffer, iv.buffer, cipher);
+  }
+
+  async function decryptBytes(encryptedBuffer, password){
+    const arr = new Uint8Array(encryptedBuffer);
+    if(arr.byteLength < 28) throw new Error('Format file salah atau terlalu kecil');
+    const salt = arr.slice(0,16);
+    const iv = arr.slice(16,28);
+    const cipher = arr.slice(28).buffer;
+    const key = await deriveKey(password, salt);
+    const plain = await crypto.subtle.decrypt({name:'AES-GCM', iv}, key, cipher);
+    return plain; // ArrayBuffer
+  }
+
+  // --- Text handlers ---
+  document.getElementById('encryptText').addEventListener('click', async ()=>{
+    try{
+      const pw = document.getElementById('password').value;
+      if(!pw) return alert('Masukkan password dulu');
+      const text = document.getElementById('plaintext').value;
+      const plainBytes = enc.encode(text);
+      const encBuf = await encryptBytes(plainBytes, pw);
+      // represent sebagai base64 supaya gampang copy/paste
+      const b64 = btoa(String.fromCharCode(...new Uint8Array(encBuf)));
+      document.getElementById('result').value = b64;
+    }catch(e){
+      alert('Error: '+e.message);
+    }
+  });
+
+  document.getElementById('decryptText').addEventListener('click', async ()=>{
+    try{
+      const pw = document.getElementById('password').value;
+      if(!pw) return alert('Masukkan password dulu');
+      const b64 = document.getElementById('result').value.trim();
+      if(!b64) return alert('Masukkan data terenkripsi di field Hasil');
+      const bin = Uint8Array.from(atob(b64), c=>c.charCodeAt(0));
+      const plainBuf = await decryptBytes(bin.buffer, pw);
+      document.getElementById('plaintext').value = dec.decode(plainBuf);
+    }catch(e){
+      alert('Gagal dekripsi: '+e.message);
+    }
+  });
+
+  document.getElementById('clearText').addEventListener('click', ()=>{
+    document.getElementById('plaintext').value = '';
+    document.getElementById('result').value = '';
+  });
+
+  // --- File handlers ---
+  document.getElementById('encryptFile').addEventListener('click', async ()=>{
+    const pw = document.getElementById('password').value;
+    if(!pw) return alert('Masukkan password dulu');
+    const f = document.getElementById('fileInput').files[0];
+    if(!f) return alert('Pilih file dulu');
+    const array = await f.arrayBuffer();
+    try{
+      const encBuf = await encryptBytes(array, pw);
+      const blob = new Blob([encBuf]);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = f.name + '.enc';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }catch(e){alert('Error enkripsi: '+e.message)}
+  });
+
+  document.getElementById('decryptFile').addEventListener('click', async ()=>{
+    const pw = document.getElementById('password').value;
+    if(!pw) return alert('Masukkan password dulu');
+    const f = document.getElementById('fileInput').files[0];
+    if(!f) return alert('Pilih file .enc untuk didekripsi');
+    try{
+      const array = await f.arrayBuffer();
+      const plainBuf = await decryptBytes(array, pw);
+      const blob = new Blob([plainBuf]);
+      // try to restore original filename by removing .enc
+      let name = f.name;
+      if(name.endsWith('.enc')) name = name.slice(0, -4);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }catch(e){alert('Gagal dekripsi: '+e.message)}
+  });
+
+  </script>
+</body>
+</html>
